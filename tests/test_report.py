@@ -7,6 +7,7 @@ imported (the plot functions are exercised only if it happens to be installed).
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,7 @@ from steerbench.report import (
     peak_effect_shift,
     render_html,
     render_markdown,
+    standardized_effect,
 )
 
 # Real M0 schema: raw one-row-per-seed. effect=formality; coherence=(ppl, rep).
@@ -141,8 +143,10 @@ def test_analyze_finds_sweet_spot_and_cliff(data: ReportData) -> None:
     assert analysis.sweet_spot.x == 20.0
 
 
-def _pt(x: float, eff: float, ppl: float) -> SweepPoint:
-    return SweepPoint(x, MetricStat(eff, 0.0), MetricStat(ppl, 0.0), MetricStat(0.05, 0.0), 1)
+def _pt(x: float, eff: float, ppl: float, *, spread: float = 0.0, n_seeds: int = 1) -> SweepPoint:
+    return SweepPoint(
+        x, MetricStat(eff, spread), MetricStat(ppl, 0.0), MetricStat(0.05, 0.0), n_seeds
+    )
 
 
 def test_analyze_baseline_is_nearest_zero_not_min() -> None:
@@ -179,6 +183,40 @@ def test_peak_effect_shift(data: ReportData) -> None:
     assert peak is not None
     assert peak.x == 20.0  # largest |effect - baseline| shift
     assert peak_effect_shift([], baseline) is None
+
+
+def test_standardized_effect_uses_pooled_spread() -> None:
+    baseline = _pt(0, 4, 10, spread=1, n_seeds=3)
+    point = _pt(20, -6, 12, spread=7, n_seeds=3)
+    # sqrt((1**2 + 7**2) / 2) = 5, so a shift of -10 gives -2.
+    assert standardized_effect(point, baseline) == pytest.approx(-2.0)
+
+
+def test_standardized_effect_zero_spread(data: ReportData) -> None:
+    curve = [_pt(0, 4, 10, n_seeds=3), _pt(20, 8, 12, n_seeds=3)]
+    assert standardized_effect(curve[1], curve[0]) == 0.0
+    card = replace(data, dose=curve, analysis=analyze_dose(curve))
+    md = render_markdown(card, "dose.png", "layer.png")
+    assert "effect shift 4.000, standardized effect 0.000" in md
+    assert "zero pooled spread" in md
+
+
+def test_sweet_spot_reports_standardized_effect(data: ReportData) -> None:
+    # Both spreads are sqrt(0.02 / 3) across three seeds. The raw shift is 8 - 4.5.
+    expected = "effect shift 3.500, standardized effect 42.866 (n_seeds=3, baseline n_seeds=3)"
+    assert expected in render_markdown(data, "dose.png", "layer.png")
+    assert expected in render_html(data, b"dose", b"layer")
+
+
+@pytest.mark.parametrize("spot_seeds, baseline_seeds", [(2, 3), (3, 2)])
+def test_sweet_spot_flags_too_few_seeds(
+    data: ReportData, spot_seeds: int, baseline_seeds: int
+) -> None:
+    curve = [replace(p, n_seeds=baseline_seeds if p.x == 0 else spot_seeds) for p in data.dose]
+    card = replace(data, dose=curve, analysis=analyze_dose(curve))
+    md = render_markdown(card, "dose.png", "layer.png")
+    assert "effect shift 3.500, standardized effect unavailable" in md
+    assert f"n_seeds={spot_seeds}, baseline n_seeds={baseline_seeds}" in md
 
 
 # --------------------------------------------------------------------------- #

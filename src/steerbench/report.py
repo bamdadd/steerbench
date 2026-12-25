@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import base64
 import csv
+import math
 import statistics
 from collections import defaultdict
 from dataclasses import dataclass
@@ -369,6 +370,17 @@ def peak_effect_shift(curve: list[SweepPoint], baseline: SweepPoint) -> SweepPoi
     return max(curve, key=lambda p: abs(p.effect.mean - baseline.effect.mean)) if curve else None
 
 
+def standardized_effect(point: SweepPoint, baseline: SweepPoint) -> float:
+    """Signed shift in units of pooled seed-to-seed standard deviation.
+
+    Give the two population variances equal weight. The ratio is meaningful
+    only with at least three seeds at each point. Return 0.0 by convention
+    when both spreads are zero.
+    """
+    pooled = math.hypot(point.effect.spread, baseline.effect.spread) / math.sqrt(2)
+    return (point.effect.mean - baseline.effect.mean) / pooled if pooled else 0.0
+
+
 def analyze_layers(
     curve: list[SweepPoint],
     perplexity_tol: float = 1.0,
@@ -588,8 +600,17 @@ def _effect_summary_lines(data: ReportData) -> list[str]:
     spot = data.analysis.sweet_spot
     if spot is not None:
         shift = spot.effect.mean - baseline.effect.mean
+        seeds = f"n_seeds={spot.n_seeds}, baseline n_seeds={baseline.n_seeds}"
+        if min(spot.n_seeds, baseline.n_seeds) < 3:
+            standardized = "unavailable"
+            seeds += ", minimum 3 per point"
+        else:
+            standardized = _fmt(standardized_effect(spot, baseline))
+            if spot.effect.spread == baseline.effect.spread == 0:
+                seeds += ", zero pooled spread"
         lines.append(
             f"Sweet spot at coeff {_fmt(spot.x)}: effect shift {_fmt(shift)}, "
+            f"standardized effect {standardized} ({seeds}), "
             f"perplexity {_fmt(spot.perplexity.mean)}."
         )
     else:
